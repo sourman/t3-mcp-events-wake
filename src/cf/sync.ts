@@ -57,6 +57,16 @@ function allowsSnapshot(whitelist: Whitelist, registration: Registration): boole
 }
 
 function subscriptionArguments(config: CfConfig, registrations: readonly Registration[]): PollArguments {
+  // Fork change: when auto-enroll rules are set, subscribe to every thread. Otherwise a
+  // subscription limited to already-registered thread ids never delivers events for new
+  // threads, so realtime auto-enroll cannot see them until the next sync lists them.
+  if (enrollmentConfigured(config.enrollment)) {
+    return {
+      threadIds: [],
+      workflowRunIds: config.workflowRunIds,
+      includeSubagentChildren: config.includeSubagentChildren ? true : undefined,
+    };
+  }
   const threadIds = [...new Set(registrations.map((registration) => registration.threadId))];
   const everyProject = registrations.length > 0 && registrations.every((registration) => registration.projectId !== null);
   const projectIds = everyProject
