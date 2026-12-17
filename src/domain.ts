@@ -337,6 +337,7 @@ function ingestRequired(
     const notice = classifyTurn({
       explicitUrls: explicitUrls(data),
       registrationLink: registration.link,
+      outcome: outcomeRaw,
     });
     return {
       disposition: "wake",
@@ -596,6 +597,7 @@ export function wakesFromSnapshot(
           notice: classifyTurn({
             explicitUrls: explicit,
             registrationLink: registration.link,
+            outcome,
           }),
         },
       });

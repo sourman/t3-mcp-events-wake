@@ -15,7 +15,9 @@ export type Activity = "unknown" | "running" | "needs_input" | "turn_ended";
 
 export type TurnNotice =
   | { class: "coding_round_finished"; prUrl: PrUrl }
-  | { class: "coding_round_incomplete" };
+  | { class: "coding_round_incomplete" }
+  // Fork addition: the turn completed and no pull request URL was attached.
+  | { class: "coding_round_completed" };
 
 export type InputNotice =
   | { class: "user_question"; requestId: string | null }
@@ -59,6 +61,7 @@ export function isNoticeClass(value: string): value is NoticeClass {
   switch (value) {
     case "coding_round_finished":
     case "coding_round_incomplete":
+    case "coding_round_completed":
     case "ci_succeeded":
     case "ci_failed":
     case "user_question":
@@ -139,6 +142,8 @@ function urlsInSummary(summary: string): string[] {
 export type TurnFacts = {
   explicitUrls: readonly string[];
   registrationLink: string | null;
+  // Fork addition: run outcome. "completed" with no PR is coding_round_completed.
+  outcome?: string | null;
 };
 
 export function classifyTurn(facts: TurnFacts): TurnNotice {
@@ -148,6 +153,7 @@ export function classifyTurn(facts: TurnFacts): TurnNotice {
     const fromRegistration = parsePrUrl(facts.registrationLink);
     if (fromRegistration) return { class: "coding_round_finished", prUrl: fromRegistration };
   }
+  if (facts.outcome === "completed") return { class: "coding_round_completed" };
   return { class: "coding_round_incomplete" };
 }
 
@@ -200,6 +206,7 @@ export function activityAfter(current: Activity, notice: Notice): Activity {
   switch (notice.class) {
     case "coding_round_finished":
     case "coding_round_incomplete":
+    case "coding_round_completed":
       return "turn_ended";
     case "user_question":
     case "approval_reminder":

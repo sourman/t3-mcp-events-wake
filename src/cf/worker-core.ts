@@ -27,6 +27,7 @@ import {
 import { cfRedactionSecrets, parseCfConfig, type CfConfig } from "./config.ts";
 import type { CfEnv } from "./cf-types.ts";
 import { WakeDelivery } from "./delivery.ts";
+import { handleBotRegister } from "./bot-register.ts";
 import {
   buildMcpWwwAuthenticate,
   handleMcpOAuthRequest,
@@ -150,11 +151,13 @@ export class WakeBridgeRuntime {
   private readonly delivery: WakeDelivery;
   private readonly sync: SyncEngine;
   private readonly tools: ProxyTools;
+  private readonly env: CfEnv | undefined;
   private readonly setupHost: SetupApiHost;
 
   constructor(options: RuntimeOptions) {
     if (!options.config && !options.env) throw new Error("WakeBridgeRuntime requires config or env");
     this.config = options.config ?? parseCfConfig(options.env as CfEnv);
+    this.env = options.env;
     this.store = new SqlStore(options.sql);
     this.fetchImpl = options.fetchImpl;
     this.clock = options.clock;
@@ -318,6 +321,21 @@ export class WakeBridgeRuntime {
       }
       if (request.method === "POST" && url.pathname === "/webhook") return await this.sync.webhook(request);
       if (request.method === "GET" && url.pathname === "/admin/status") return await this.adminStatus(request);
+      if (request.method === "POST" && url.pathname === "/register") {
+        return await handleBotRegister(
+          {
+            env: this.env as Record<string, unknown> | undefined,
+            store: this.store,
+            clock: this.clock,
+            delivery: this.delivery,
+            environmentId: () => this.live().environmentId,
+            openSession: () => this.sessionFactory(this.provider(() => undefined), this.live()),
+            syncTick: () => this.syncTick(),
+            logLine: (line) => this.logLine(line),
+          },
+          request,
+        );
+      }
       if (request.method === "POST" && url.pathname === "/admin/register") return await this.adminRegister(request);
       if (request.method === "POST" && url.pathname === "/admin/unregister") return await this.adminUnregister(request);
       if (request.method === "POST" && url.pathname === "/admin/replay") return await this.adminReplay(request);

@@ -66,7 +66,11 @@ export function shouldAutoUnregister(input: {
 }): boolean {
   if (!input.enabled) return false;
   if (input.registration.lastOutcome === null || input.registration.settledRunId === null) return false;
-  if (input.registration.lastNoticeClass === "coding_round_incomplete") return true;
+  if (
+    input.registration.lastNoticeClass === "coding_round_incomplete" ||
+    input.registration.lastNoticeClass === "coding_round_completed"
+  )
+    return true;
   if (input.watch === "absent" || input.watch === "not_pollable") return true;
   return input.registration.prWatchEnded;
 }

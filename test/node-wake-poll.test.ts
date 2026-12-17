@@ -510,7 +510,7 @@ test("first start uses cursor null and wakes an already settled run", async () =
         outcome: "completed",
         kind: null,
         untrusted: true,
-        notice: { class: "coding_round_incomplete" },
+        notice: { class: "coding_round_completed" },
         title: "fixture",
         link: "https://example.invalid/threads/fixture",
       });

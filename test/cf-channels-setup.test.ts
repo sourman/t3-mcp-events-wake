@@ -972,3 +972,173 @@ test("v0.7.1: failed HTTP ping reports safe status code and setup UI renders top
   assert.equal(html.includes("readyAllDone"), true);
   assert.equal(html.includes("testFailedAuth"), true);
 });
+
+// Fork tests: register-at-launch (POST /register) and clean-completion notice class.
+const VOICE_KEY = "voice-register-key-0123456789abcdef";
+const CORA_KEY = "cora-register-key-0123456789abcdef";
+
+function registerHarness(view?: Record<string, unknown>) {
+  const hits: Hit[] = [];
+  const reads: string[] = [];
+  const runtime = new WakeBridgeRuntime({
+    sql: new NodeSqlStorage(new DatabaseSync(":memory:")),
+    config: baseConfig({ adminSecret: ADMIN, environmentId: ENV, publicBaseUrl: PUBLIC }),
+    env: { REGISTER_KEY_VOICE: VOICE_KEY, REGISTER_KEY_CORA_QA: CORA_KEY } as never,
+    fetchImpl: async (url, init) => {
+      hits.push({
+        url: String(url),
+        method: init?.method ?? "GET",
+        headers: headerRecord(init?.headers),
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    },
+    clock: fixedClock(),
+    sessionFactory: async () => ({
+      listEvents: () => Promise.resolve([]),
+      subscribe: () => Promise.resolve({ id: "sub", cursor: null, truncated: false }),
+      poll: () => Promise.resolve(emptyPage),
+      readThread: (input: { environmentId: string; threadId: string }) => {
+        reads.push(input.threadId);
+        return Promise.resolve(view ? ({ available: true, view } as never) : ({ available: false } as const));
+      },
+      listThreads: () => Promise.resolve({ available: false as const }),
+      close: () => Promise.resolve(),
+    }),
+  });
+  runtime.store.setExtraChannels([
+    {
+      id: "c1",
+      name: "voice",
+      kind: "bearer",
+      url: "https://receiver.example/hooks/voice",
+      secret: "voice-hook-secret",
+      fanOut: false,
+      ownerClientId: null,
+    },
+    {
+      id: "c2",
+      name: "cora-qa",
+      kind: "bearer",
+      url: "https://receiver.example/hooks/cora",
+      secret: "cora-hook-secret",
+      fanOut: false,
+      ownerClientId: null,
+    },
+  ]);
+  return { runtime, hits, reads };
+}
+
+function registerRequest(key: string | null, body: unknown): Request {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (key) headers.authorization = `Bearer ${key}`;
+  return new Request(`${PUBLIC}/register`, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+const runningView = {
+  projectId: "proj",
+  title: "[cora-qa] running",
+  link: null,
+  status: "running",
+  latestRunId: "run-a",
+  activeRunId: "run-a",
+  pendingRequestCount: 0,
+  pendingRequests: [],
+  recentRuns: [{ runId: "run-a", status: "running", completedAt: null }],
+};
+
+test("fork: POST /register with a bot key registers the thread routed to that bot's channel", async () => {
+  const { runtime, hits } = registerHarness(runningView);
+  const res = await runtime.fetch(registerRequest(CORA_KEY, { threadId: "thread-new", channel: "cora-qa" }));
+  assert.equal(res.status, 200);
+  const out = (await res.json()) as { ok: boolean; channel: string; caughtUpWakes: number };
+  assert.equal(out.ok, true);
+  assert.equal(out.channel, "cora-qa");
+  assert.equal(out.caughtUpWakes, 0);
+  const rows = runtime.store.listRegistrations();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.threadId, "thread-new");
+  assert.equal(rows[0]?.webhookTarget, "cora-qa");
+  assert.equal(hits.length, 0);
+
+  // A later run_settled event for that thread is delivered to cora-qa, marked completed.
+  const signing = generateWebhookSecret();
+  runtime.store.setSigningSecret(signing);
+  const raw = JSON.stringify({
+    eventId: "evt-reg-1",
+    name: "thread.run_settled",
+    timestamp: WHEN,
+    data: { threadId: "thread-new", runId: "run-a", outcome: "completed", occurredAt: WHEN },
+  });
+  const signature = await signStandardWebhook({
+    secret: signing,
+    webhookId: "msg-reg-1",
+    timestampSec: Math.floor(NOW / 1000),
+    rawBody: raw,
+  });
+  const delivered = await runtime.fetch(
+    new Request(`${PUBLIC}/webhook`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "webhook-id": "msg-reg-1",
+        "webhook-timestamp": String(Math.floor(NOW / 1000)),
+        "webhook-signature": signature,
+      },
+      body: raw,
+    }),
+  );
+  assert.equal(delivered.status, 200);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.url, "https://receiver.example/hooks/cora");
+  const sent = JSON.parse(hits[0]?.body ?? "{}") as { notice?: { class?: string }; outcome?: string };
+  assert.equal(sent.outcome, "completed");
+  assert.equal(sent.notice?.class, "coding_round_completed");
+});
+
+test("fork: POST /register after the run already settled emits the wake immediately", async () => {
+  const { runtime, hits } = registerHarness({
+    ...runningView,
+    status: "completed",
+    activeRunId: null,
+    recentRuns: [{ runId: "run-a", status: "completed", completedAt: WHEN }],
+  });
+  const res = await runtime.fetch(registerRequest(CORA_KEY, { threadId: "thread-fast" }));
+  assert.equal(res.status, 200);
+  const out = (await res.json()) as { caughtUpWakes: number };
+  assert.equal(out.caughtUpWakes, 1);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.url, "https://receiver.example/hooks/cora");
+  const sent = JSON.parse(hits[0]?.body ?? "{}") as { source?: string; notice?: { class?: string } };
+  assert.equal(sent.source, "snapshot");
+  assert.equal(sent.notice?.class, "coding_round_completed");
+
+  // Registering again does not deliver the same settled run twice.
+  const again = await runtime.fetch(registerRequest(CORA_KEY, { threadId: "thread-fast" }));
+  assert.equal(again.status, 200);
+  assert.equal(hits.length, 1);
+});
+
+test("fork: register keys are scoped and grant no admin or setup access", async () => {
+  const { runtime } = registerHarness(runningView);
+  assert.equal((await runtime.fetch(registerRequest(null, { threadId: "t" }))).status, 401);
+  assert.equal((await runtime.fetch(registerRequest("wrong-key-0123456789abcdef", { threadId: "t" }))).status, 401);
+  assert.equal((await runtime.fetch(registerRequest(ADMIN, { threadId: "t" }))).status, 401);
+  const cross = await runtime.fetch(registerRequest(VOICE_KEY, { threadId: "t", channel: "cora-qa" }));
+  assert.equal(cross.status, 403);
+  for (const path of ["/admin/status", "/setup/api/state"]) {
+    const res = await runtime.fetch(
+      new Request(`${PUBLIC}${path}`, { method: "GET", headers: { authorization: `Bearer ${CORA_KEY}` } }),
+    );
+    assert.equal(res.status, 401, path);
+  }
+  const sync = await runtime.fetch(
+    new Request(`${PUBLIC}/admin/sync`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${CORA_KEY}` },
+      body: "{}",
+    }),
+  );
+  assert.equal(sync.status, 401);
+  assert.equal(runtime.store.listRegistrations().length, 0);
+});
